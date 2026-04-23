@@ -1,162 +1,255 @@
 import Poco from "commodetto/Poco";
+import Timer from "timer";
 import Battery from "embedded:sensor/Battery";
 
 const render = new Poco(screen);
 
-// Colors (no alpha in basic Poco primitives; blendRectangle only blends rects) 
+// ---- Colors ----
 const WHITE = render.makeColor(255, 255, 255);
 const GREEN = render.makeColor(0, 200, 0);
 const BLUE  = render.makeColor(0, 102, 255);
-const RED   = render.makeColor(255, 0, 0);
+const RED   = render.makeColor(220, 0, 0);
 const BLACK = render.makeColor(0, 0, 0);
 
-const hourFont = new render.Font("Gothic-Bold", 24);
-const minFont  = new render.Font("Gothic-Bold", 18);
+// ---- Fonts ----
+// Bitham-Black 30 for hour: larger, bold, full character set
+// Gothic-Bold 28 for minute: largest Gothic-Bold, readable at smaller shape size
+// Poco font API: new render.Font(familyName, size)
+const hourFont = new render.Font("Bitham-Bold", 42);
+const minFont  = new render.Font("Bitham-Bold", 42);
 
+// ---- Battery ----
 let batteryPercent = 100;
 
-// ---- helpers
+// ---- Animation state ----
+const ANIM_DURATION_MS = 600;
+const ANIM_INTERVAL_MS = 16;
+
+let hourFrom  = 0, hourTo  = 0;
+let minFrom   = 0, minTo   = 0;
+let animTimer = null;
+let animStart = 0;
+
+// ---- Geometry helpers ----
+
 function isRound() {
-  // crude but works for Emery vs Gabbro in most setups
   return screen.width === screen.height;
 }
 
-function center() {
-  return { cx: (render.width / 2) | 0, cy: (render.height / 2) | 0 };
+function polar(cx, cy, r, a) {
+  return { x: (cx + r * Math.cos(a)) | 0, y: (cy + r * Math.sin(a)) | 0 };
 }
 
-function polar(cx, cy, r, angleRad) {
-  return { x: (cx + r * Math.cos(angleRad)) | 0, y: (cy + r * Math.sin(angleRad)) | 0 };
+function easeOut(t) {
+  return 1 - Math.pow(1 - t, 3);
 }
 
-// Battery wedge via “fan fill” (radial lines)
+function lerpFraction(from, to, t) {
+  let delta = to - from;
+  if (delta < 0) delta += 1;  // always go clockwise
+  return from + delta * t;
+}
+
+// ---- Filled circle via fan-lines from center ----
+// Filled circle via paired adjacent spokes — same technique as battery pie.
+// Drawing adjacent pairs ensures no gaps between spokes at the outer edge.
+function fillCircle(color, cx, cy, radius) {
+  // Need enough steps so circumference / steps <= 1px
+  // i.e. steps >= 2π × radius
+  const steps = Math.ceil(2 * Math.PI * radius) + 1;
+  const step  = (2 * Math.PI) / steps;
+
+  let prevPt = polar(cx, cy, radius, 0);
+  for (let i = 1; i <= steps; i++) {
+    const currPt = polar(cx, cy, radius, i * step);
+    render.drawLine(cx, cy, prevPt.x, prevPt.y, color, 3);
+    render.drawLine(cx, cy, currPt.x, currPt.y, color, 3);
+    prevPt = currPt; 
+ }
+}
+
+// ---- Battery pie: smooth sector, radius past screen corners ----
 function drawBatteryPie(percent) {
-  const p = Math.max(0, Math.min(100, percent)) / 100;
-  const { cx, cy } = center();
-  const r = Math.min(render.width, render.height) / 2;
+  const p  = Math.max(0, Math.min(100, percent)) / 100;
+  const cx = (render.width / 2) | 0;
+  const cy = (render.height / 2) | 0;
+  const r  = Math.ceil(
+    Math.sqrt(render.width * render.width + render.height * render.height) / 2
+  ) + 1;
 
-  // background
   render.fillRectangle(WHITE, 0, 0, render.width, render.height);
 
-  // fill wedge from 12 o’clock clockwise
+  if (p <= 0) return;
+
   const start = -Math.PI / 2;
-  const end = start + p * 2 * Math.PI;
+  const end   = start + p * 2 * Math.PI;
+  const steps = 180;
+  const step  = (end - start) / steps;
 
-  // step controls smoothness vs CPU
-  const steps = 120;
-  const step = (end - start) / steps;
-
-  for (let a = start; a <= end; a += step) {
-    const pt = polar(cx, cy, r, a);
-    // thickness 1–2 works well
-    render.drawLine(cx, cy, pt.x, pt.y, GREEN, 2); // drawLine supports thickness 
+  let prevPt = polar(cx, cy, r, start);
+  for (let i = 1; i <= steps; i++) {
+    const currPt = polar(cx, cy, r, start + i * step);
+    render.drawLine(cx, cy, prevPt.x, prevPt.y, GREEN, 2);
+    render.drawLine(cx, cy, currPt.x, currPt.y, GREEN, 2);
+    prevPt = currPt;
   }
+  render.drawLine(cx, cy, prevPt.x, prevPt.y, GREEN, 2);
 }
 
-// Place a point along a circular orbit
+// ---- Shape orbit positions ----
+
 function posOnCircle(fraction, radius) {
-  const { cx, cy } = center();
-  const a = (fraction * 2 * Math.PI) - (Math.PI / 2);
+  const cx = (render.width / 2) | 0;
+  const cy = (render.height / 2) | 0;
+  const a  = (fraction * 2 * Math.PI) - (Math.PI / 2);
   return { x: cx + radius * Math.cos(a), y: cy + radius * Math.sin(a) };
 }
 
-// Place a point on the rectangular perimeter
 function posOnPerimeter(fraction, inset) {
   const w = render.width, h = render.height;
-  const left = inset, top = inset, right = w - inset, bottom = h - inset;
+  const left = inset, top = inset;
+  const right = w - inset, bottom = h - inset;
   const horiz = right - left, vert = bottom - top;
   const perim = 2 * (horiz + vert);
   let d = (fraction % 1) * perim;
 
-  if (d <= horiz) return { x: left + d, y: top };
-  d -= horiz;
-  if (d <= vert) return { x: right, y: top + d };
-  d -= vert;
-  if (d <= horiz) return { x: right - d, y: bottom };
-  d -= horiz;
-  return { x: left, y: bottom - d };
+  if (d <= horiz) return { x: left + d,  y: top };      d -= horiz;
+  if (d <= vert)  return { x: right,      y: top + d };  d -= vert;
+  if (d <= horiz) return { x: right - d,  y: bottom };   d -= horiz;
+  return                  { x: left,       y: bottom - d };
 }
 
-function drawTime(date) {
-  const hours24 = date.getHours();
-  const minutes = date.getMinutes();
-  const hour12 = (hours24 % 12) || 12;
+// ---- Core draw ----
 
-  // battery first (background)
-  drawBatteryPie(batteryPercent);
+function drawFrame(hourFrac, minFrac) {
+  const minDim  = Math.min(render.width, render.height);
+  const hourRad = ((minDim * 0.66) / 2) | 0;
+  const minRad  = ((minDim * 0.33) / 2) | 0;
+  const round   = isRound();
+  const cx      = (render.width / 2) | 0;
+  const cy      = (render.height / 2) | 0;
 
-  const minDim = Math.min(render.width, render.height);
-  const hourSize = (minDim * 0.66) | 0;
-  const minSize  = (minDim * 0.33) | 0;
-
-  const hourFrac = ((hours24 % 12) + minutes / 60) / 12;
-  const minFrac  = minutes / 60;
-
-  const round = isRound();
-
-  // centers of the moving shapes
   let hourCenter, minCenter;
   if (round) {
-    hourCenter = posOnCircle(hourFrac, (minDim / 2) - (hourSize / 2));
-    minCenter  = posOnCircle(minFrac,  (minDim / 2) - (minSize / 2));
+    hourCenter = posOnCircle(hourFrac, (minDim / 2) - hourRad);
+    minCenter  = posOnCircle(minFrac,  (minDim / 2) - minRad);
   } else {
-    hourCenter = posOnPerimeter(hourFrac, hourSize / 2);
-    minCenter  = posOnPerimeter(minFrac,  minSize / 2);
+    hourCenter = posOnPerimeter(hourFrac, hourRad);
+    minCenter  = posOnPerimeter(minFrac,  minRad);
   }
 
-  // Draw hour shape
+  render.begin(0, 0, render.width, render.height);
+
+  // 1. Battery pie background
+  drawBatteryPie(batteryPercent);
+
+  // 2. Hour shape — fan-fill circle or solid rect
   if (round) {
-    // Draw circle outline arc 0..360 (works as circle) 
-    render.drawCircle(BLUE, hourCenter.x | 0, hourCenter.y | 0, (hourSize / 2) | 0, 0, 360);
+    fillCircle(BLUE, hourCenter.x | 0, hourCenter.y | 0, hourRad);
   } else {
-    render.fillRectangle(BLUE, (hourCenter.x - hourSize / 2) | 0, (hourCenter.y - hourSize / 2) | 0, hourSize, hourSize);
+    render.fillRectangle(BLUE,
+      (hourCenter.x - hourRad) | 0, (hourCenter.y - hourRad) | 0,
+      hourRad * 2, hourRad * 2);
   }
 
-  // Draw minute shape
+  // 3. Minute shape
   if (round) {
-    render.drawCircle(RED, minCenter.x | 0, minCenter.y | 0, (minSize / 2) | 0, 0, 360);
+    fillCircle(RED, minCenter.x | 0, minCenter.y | 0, minRad);
   } else {
-    render.fillRectangle(RED, (minCenter.x - minSize / 2) | 0, (minCenter.y - minSize / 2) | 0, minSize, minSize);
+    render.fillRectangle(RED,
+      (minCenter.x - minRad) | 0, (minCenter.y - minRad) | 0,
+      minRad * 2, minRad * 2);
   }
 
-  // Draw minute text “30m” centered in minute shape
-  const minStr = `${minutes}m`;
-  const minW = render.getTextWidth(minStr, minFont);
-  render.drawText(minStr, minFont, BLACK, (minCenter.x - minW / 2) | 0, (minCenter.y - minFont.height / 2) | 0);
+  // 4. Minute label centered in minute shape
+  const minutes = Math.round(minFrac * 60) % 60;
+  const minStr  = `${minutes}m`;
+  const minW    = render.getTextWidth(minStr, minFont);
+  render.drawText(minStr, minFont, WHITE,
+    (minCenter.x - minW / 2) | 0,
+    (minCenter.y - minFont.height / 2) | 0);
 
-  // Draw hour text near center along the hour vector
-  const { cx, cy } = center();
-  const vx = hourCenter.x - cx;
-  const vy = hourCenter.y - cy;
-  const len = Math.sqrt(vx * vx + vy * vy) || 1;
-  const ux = vx / len, uy = vy / len;
-  const off = Math.max(10, (minDim * 0.06) | 0);
-
+  // 5. Hour label — near watch center, offset slightly toward hour shape
+  const now     = new Date();
+  const hour12  = (now.getHours() % 12) || 12;
   const hourStr = `${hour12}h`;
-  const hourW = render.getTextWidth(hourStr, hourFont);
-  const hx = (cx + ux * off - hourW / 2) | 0;
-  const hy = (cy + uy * off - hourFont.height / 2) | 0;
-
-  render.drawText(hourStr, hourFont, BLACK, hx, hy);
+  const vx      = hourCenter.x - cx;
+  const vy      = hourCenter.y - cy;
+  const len     = Math.sqrt(vx * vx + vy * vy) || 1;
+  const off     = Math.max(10, (minDim * 0.06) | 0);
+  const hourW   = render.getTextWidth(hourStr, hourFont);
+  render.drawText(hourStr, hourFont, WHITE,
+    (cx + (vx / len) * off - hourW / 2) | 0,
+    (cy + (vy / len) * off - hourFont.height / 2) | 0);
 
   render.end();
 }
 
-function drawScreen(date) {
-  render.begin(0, 0, render.width, render.height);
-  drawTime(date);
+// ---- Animation ----
+
+function animTick() {
+  const elapsed = Date.now() - animStart;
+  const t       = Math.min(elapsed / ANIM_DURATION_MS, 1);
+  const ease    = easeOut(t);
+
+  drawFrame(
+    lerpFraction(hourFrom, hourTo, ease),
+    lerpFraction(minFrom,  minTo,  ease)
+  );
+
+  if (t >= 1) {
+    Timer.clear(animTimer);
+    animTimer = null;
+    hourFrom  = hourTo;
+    minFrom   = minTo;
+  }
 }
 
-// Battery sensor updates 
+function startAnimation(newHourFrac, newMinFrac) {
+  if (animTimer !== null) {
+    Timer.clear(animTimer);
+    animTimer = null;
+  }
+  hourTo    = newHourFrac;
+  minTo     = newMinFrac;
+  animStart = Date.now();
+  animTimer = Timer.repeat(animTick, ANIM_INTERVAL_MS);
+}
+
+// ---- Time event ----
+
+function onMinuteChange(date) {
+  const hours24     = date.getHours();
+  const minutes     = date.getMinutes();
+  const newHourFrac = ((hours24 % 12) + minutes / 60) / 12;
+  const newMinFrac  = minutes / 60;
+  startAnimation(newHourFrac, newMinFrac);
+}
+
+// ---- Battery sensor ----
 const battery = new Battery({
   onSample() {
     batteryPercent = this.sample().percent;
-    drawScreen(new Date());
+    const elapsed  = animTimer
+      ? Math.min((Date.now() - animStart) / ANIM_DURATION_MS, 1) : 1;
+    const ease     = easeOut(elapsed);
+    drawFrame(
+      lerpFraction(hourFrom, hourTo, ease),
+      lerpFraction(minFrom, minTo, ease)
+    );
   }
 });
-batteryPercent = battery.sample().percent;
+batteryPercent = battery.sample()?.percent ?? 100;
 
-// Minute ticks 
-watch.addEventListener("minutechange", (e) => {
-  drawScreen(e.date);
+// ---- Minute tick ----
+watch.addEventListener("minutechange", e => {
+  onMinuteChange(e.date ?? new Date());
 });
+
+// ---- Initial draw ----
+const now         = new Date();
+const h           = now.getHours();
+const m           = now.getMinutes();
+hourFrom = hourTo = ((h % 12) + m / 60) / 12;
+minFrom  = minTo  = m / 60;
+drawFrame(hourTo, minTo);
