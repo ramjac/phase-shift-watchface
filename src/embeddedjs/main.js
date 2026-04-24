@@ -6,16 +6,13 @@ const render = new Poco(screen);
 
 // ---- Colors ----
 const WHITE = render.makeColor(255, 255, 255);
-const LGRAY = render.makeColor(200, 200, 200);  // empty ring/border portion
+const LGRAY = render.makeColor(200, 200, 200);
 const GREEN = render.makeColor(0, 200, 0);
 const BLUE  = render.makeColor(0, 102, 255);
 const RED   = render.makeColor(220, 0, 0);
 
-// ---- Fonts ----
-const hourFont = new render.Font("Bitham-Bold", 42);
-const minFont  = new render.Font("Bitham-Bold", 42);
-
-// ---- Screen geometry (all scalars, no arrays) ----
+// ---- Screen geometry ----
+// IS_ROUND must be declared before fonts since fonts depend on it.
 const CX         = (render.width  / 2) | 0;
 const CY         = (render.height / 2) | 0;
 const MIN_DIM    = Math.min(render.width, render.height);
@@ -31,7 +28,16 @@ const RING_MARGIN    = 3;
 const RING_THICKNESS = 8;
 const RING_OUTER     = (MIN_DIM / 2) - RING_MARGIN;
 const RING_INNER     = RING_OUTER - RING_THICKNESS;
-const RING_START_DEG = 270;  // 12 o'clock = 270° in Poco's coordinate system
+const RING_START_DEG = 270;
+
+// ---- Fonts ----
+// IS_ROUND is now guaranteed initialized before this point.
+// Bitham-Bold 42 on round (more space).
+// Bitham-Black 30 on square (tighter layout).
+const FONT_FAMILY = IS_ROUND ? "Bitham-Bold" : "Bitham-Black";
+const FONT_SIZE   = IS_ROUND ? 42 : 30;
+const hourFont    = new render.Font(FONT_FAMILY, FONT_SIZE);
+const minFont     = new render.Font(FONT_FAMILY, FONT_SIZE);
 
 // ---- Animation state ----
 const ANIM_DURATION_MS = 600;
