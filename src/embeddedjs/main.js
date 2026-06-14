@@ -234,7 +234,7 @@ function drawFrame(hourFrac, minFrac) {
   }
 
   // 5. Minute label — centered inside minute shape
-  const minutes = (Math.round(minFrac * 60) % 60);
+  const minutes = Math.floor(minFrac * 60) % 60;
   const minStr  = `${minutes}m`;
   const minW    = render.getTextWidth(minStr, minFont);
   render.drawText(minStr, minFont, WHITE,
@@ -323,7 +323,8 @@ watch.addEventListener("minutechange", e => {
 
 const battery = new Battery({
   onSample() {
-    batteryPercent = this.sample().percent;
+    const s = this.sample();
+    batteryPercent = (s && typeof s.percent === 'number') ? s.percent : batteryPercent;
     if (!appVisible) return;
     const rawT = animTimer
       ? Math.min((Date.now() - animStart) / ANIM_DURATION_MS, 1) : 1;
@@ -334,7 +335,10 @@ const battery = new Battery({
     );
   }
 });
-batteryPercent = battery.sample()?.percent ?? 100;
+{
+  const s = battery.sample();
+  batteryPercent = (s && typeof s.percent === 'number') ? s.percent : 100;
+}
 
 // ---- Initial draw ----
 {
