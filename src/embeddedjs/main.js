@@ -325,11 +325,12 @@ const battery = new Battery({
   onSample() {
     batteryPercent = this.sample().percent;
     if (!appVisible) return;
-    const t = animTimer
+    const rawT = animTimer
       ? Math.min((Date.now() - animStart) / ANIM_DURATION_MS, 1) : 1;
+    const eased = easeOut(rawT);
     drawFrame(
-      lerpFraction(hourFrom, hourTo, easeOut(t)),
-      lerpFraction(minFrom,  minTo,  easeOut(t))
+      lerpFraction(hourFrom, hourTo, eased),
+      lerpFraction(minFrom,  minTo,  eased)
     );
   }
 });
