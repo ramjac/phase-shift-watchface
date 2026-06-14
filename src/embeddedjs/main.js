@@ -37,7 +37,7 @@ const RING_START_DEG = 270;
 const FONT_FAMILY = IS_ROUND ? "Bitham-Bold" : "Bitham-Black";
 const FONT_SIZE   = IS_ROUND ? 42 : 30;
 const hourFont    = new render.Font(FONT_FAMILY, FONT_SIZE);
-const minFont     = new render.Font(FONT_FAMILY, FONT_SIZE);
+const minFont     = hourFont;
 
 // ---- Animation state ----
 const ANIM_DURATION_MS = 600;
